@@ -286,3 +286,65 @@ def test_download_standard_template_endpoint(client, admin_user):
     assert row2[3] == "BT-2026-A1"
 
 
+def test_get_invoice_by_upload_blocks_cross_tenant_admin(client, db, admin_user):
+    """Org B admin must get 403 when querying Org A's upload invoice."""
+    from datetime import date
+    from app.core.security import hash_password
+    from app.infrastructure.database.models import Organization, Location, User, VendorUpload, VendorInvoice
+
+    org2 = Organization(name="Other Pharmacy B", slug="other-pharmacy-b", plan="single_pharmacy", is_active=True)
+    db.add(org2)
+    db.commit()
+    db.refresh(org2)
+
+    other_admin = User(
+        email="other_admin_inv@example.com",
+        username="other_admin_inv",
+        hashed_password=hash_password("StrongPass1!"),
+        full_name="Other Admin",
+        role="admin",
+        org_id=org2.id,
+        is_active=True,
+        is_verified=True,
+    )
+    db.add(other_admin)
+
+    loc1 = Location(org_id=1, name="Org1 Depot", type="warehouse", region="North")
+    db.add(loc1)
+    db.commit()
+    db.refresh(loc1)
+
+    upload = VendorUpload(
+        vendor_user_id=admin_user["user"].id,
+        org_id=1,
+        filename="org1.xlsx",
+        location_id=loc1.id,
+        total_rows=1,
+        success_rows=1,
+        error_rows=0,
+        status="COMPLETED",
+    )
+    db.add(upload)
+    db.commit()
+    db.refresh(upload)
+
+    inv = VendorInvoice(
+        org_id=1,
+        vendor_user_id=admin_user["user"].id,
+        vendor_upload_id=upload.id,
+        invoice_number=f"INV-TEST-{upload.id}",
+        invoice_date=date.today(),
+        line_items=[],
+        subtotal=100.0,
+        tax_amount=18.0,
+        total_amount=118.0,
+        status="ISSUED",
+    )
+    db.add(inv)
+    db.commit()
+
+    other_headers = get_auth_header(client, "other_admin_inv@example.com", "StrongPass1!")
+    res = client.get(f"/api/vendor/uploads/{upload.id}/invoice", headers=other_headers)
+    assert res.status_code == 403
+
+

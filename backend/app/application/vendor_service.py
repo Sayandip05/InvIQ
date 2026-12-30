@@ -17,15 +17,48 @@ from io import BytesIO
 
 from sqlalchemy.orm import Session
 
-from app.infrastructure.database.models import Item, VendorUpload, User, Location, VendorInvoice
+from app.infrastructure.database.models import Item, VendorUpload, User, Location
 from app.application.inventory_service import InventoryService
 from app.infrastructure.database.inventory_repo import InventoryRepository
 from app.infrastructure.database.invoice_repo import InvoiceRepository
 from app.application.invoice_pdf_service import InvoicePdfService
 from app.infrastructure.storage.azure_blob_storage import get_storage_service
-from app.core.exceptions import ValidationError
 
 logger = logging.getLogger("smart_inventory.vendor")
+
+# Declarative Excel header matching rules: (field_name, predicate, overwrite_existing)
+_HEADER_MATCH_RULES = (
+    ("item_name", lambda h: "item" in h and "name" in h, True),
+    ("item_name", lambda h: h in ("item", "medicine", "medicine_name", "drug_name", "product_name"), False),
+    ("quantity", lambda h: "quantity" in h or "received" in h or "qty" in h, True),
+    ("purchase_rate", lambda h: "purchase" in h or "cost" in h or ("unit" in h and "price" in h) or "buy_price" in h, True),
+    ("purchase_rate", lambda h: h in ("rate", "price") and "mrp" not in h, False),
+    ("mrp", lambda h: "mrp" in h or "retail" in h or "sale_price" in h or "sales_price" in h, True),
+    ("unit", lambda h: "unit" in h or "packaging" in h or "uom" in h, True),
+    ("batch_number", lambda h: "batch" in h or "lot" in h, True),
+    ("expiry_date", lambda h: "expir" in h or "exp" in h, True),
+    ("category", lambda h: "category" in h or "group" in h, True),
+    ("storage_temp", lambda h: "temp" in h or "storage" in h or "cold" in h, True),
+    ("delivery_date", lambda h: "delivery" in h and "date" in h, True),
+    ("delivery_date", lambda h: "date" in h and "exp" not in h, False),
+    ("invoice_no", lambda h: "invoice" in h or "bill" in h or "note" in h or "order" in h, True),
+)
+
+
+def _build_vendor_col_map(header: List[str]) -> Dict[str, int]:
+    """Resolve standardized vendor manifest column indices from normalized headers."""
+    col_map: Dict[str, int] = {}
+    for idx, h in enumerate(header):
+        if not h:
+            continue
+        for field_name, predicate, overwrite in _HEADER_MATCH_RULES:
+            if predicate(h):
+                if overwrite:
+                    col_map[field_name] = idx
+                else:
+                    col_map.setdefault(field_name, idx)
+                break
+    return col_map
 
 
 def _parse_date_safe(val: Any) -> Tuple[Optional[date], Optional[str]]:
@@ -117,51 +150,7 @@ class VendorService:
                 return {"success": False, "error": "Excel file must have a header row and at least one medicine data row"}
 
             header = [str(h).strip().lower() if h else "" for h in rows[0]]
-
-            # Map columns (exact standard match + backwards-compatible aliases)
-            col_map = {}
-            for i, h in enumerate(header):
-                if not h:
-                    continue
-                # Item Name
-                if "item" in h and "name" in h:
-                    col_map["item_name"] = i
-                elif h in ("item", "medicine", "medicine_name", "drug_name", "product_name"):
-                    col_map.setdefault("item_name", i)
-                # Quantity
-                elif "quantity" in h or "received" in h or "qty" in h:
-                    col_map["quantity"] = i
-                # Purchase Rate / Cost Price
-                elif "purchase" in h or "cost" in h or ("unit" in h and "price" in h) or "buy_price" in h:
-                    col_map["purchase_rate"] = i
-                elif h in ("rate", "price") and "mrp" not in h:
-                    col_map.setdefault("purchase_rate", i)
-                # MRP / Retail Price
-                elif "mrp" in h or "retail" in h or "sale_price" in h or "sales_price" in h:
-                    col_map["mrp"] = i
-                # Unit
-                elif "unit" in h or "packaging" in h or "uom" in h:
-                    col_map["unit"] = i
-                # Batch Number
-                elif "batch" in h or "lot" in h:
-                    col_map["batch_number"] = i
-                # Expiry Date
-                elif "expir" in h or "exp" in h:
-                    col_map["expiry_date"] = i
-                # Category
-                elif "category" in h or "group" in h:
-                    col_map["category"] = i
-                # Storage Temp
-                elif "temp" in h or "storage" in h or "cold" in h:
-                    col_map["storage_temp"] = i
-                # Delivery Date
-                elif "delivery" in h and "date" in h:
-                    col_map["delivery_date"] = i
-                elif "date" in h and "exp" not in h:
-                    col_map.setdefault("delivery_date", i)
-                # Invoice No / Notes
-                elif "invoice" in h or "bill" in h or "note" in h or "order" in h:
-                    col_map["invoice_no"] = i
+            col_map = _build_vendor_col_map(header)
 
             if "item_name" not in col_map or "quantity" not in col_map:
                 return {

@@ -34,8 +34,6 @@ export default function DataEntry() {
     setSuccess,
     dragOver,
     setDragOver,
-    searchQuery,
-    setSearchQuery,
     loadData,
     handleDownloadTemplate,
     handleDownloadInvoice,

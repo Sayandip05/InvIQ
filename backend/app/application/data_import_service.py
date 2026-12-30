@@ -19,7 +19,7 @@ from typing import Dict, Any, List, Tuple, Optional, Generator
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.infrastructure.database.models import DataImportJob, Location, Item, InventoryTransaction
+from app.infrastructure.database.models import DataImportJob, Location, Item
 from app.infrastructure.database.data_import_repo import DataImportRepository
 from app.infrastructure.database.inventory_repo import InventoryRepository
 from app.application.inventory_service import InventoryService
@@ -393,16 +393,18 @@ class DataImportService:
                     })
                     quarantine_count += 1
                 else:
-                    # Write to domain/repository
+                    # Write to domain/repository inside a savepoint so one bad row
+                    # never rolls back earlier valid rows in the same batch.
                     try:
-                        self._write_single_entity(
-                            job=job,
-                            data=transformed,
-                            default_location_id=default_location_id,
-                            entered_by=entered_by,
-                            item_cache=item_cache,
-                            location_cache=location_cache,
-                        )
+                        with self.db.begin_nested():
+                            self._write_single_entity(
+                                job=job,
+                                data=transformed,
+                                default_location_id=default_location_id,
+                                entered_by=entered_by,
+                                item_cache=item_cache,
+                                location_cache=location_cache,
+                            )
                         success_count += 1
                     except Exception as err:
                         quarantine_buffer.append({
@@ -470,8 +472,8 @@ class DataImportService:
                 item_name = str(data.get("item_name", "")).strip()
                 matched_item = item_cache.get(item_name.lower())
                 if not matched_item:
-                    # Auto-create item within caller organization if it doesn't exist
-                    matched_item = self.inv_repo.create_item(
+                    # Auto-create item within caller organization inside active savepoint
+                    matched_item = Item(
                         name=item_name,
                         category="general",
                         unit="units",
@@ -480,6 +482,8 @@ class DataImportService:
                         storage_temp="ambient",
                         org_id=job.org_id,
                     )
+                    self.db.add(matched_item)
+                    self.db.flush()
                     item_cache[item_name.lower()] = matched_item
                 item_id = matched_item.id
 
@@ -489,12 +493,14 @@ class DataImportService:
                 loc_name = str(data["location_name"]).strip()
                 matched_loc = location_cache.get(loc_name.lower())
                 if not matched_loc:
-                    matched_loc = self.inv_repo.create_location(
+                    matched_loc = Location(
                         name=loc_name,
                         type="warehouse",
                         region="Default",
                         org_id=job.org_id,
                     )
+                    self.db.add(matched_loc)
+                    self.db.flush()
                     location_cache[loc_name.lower()] = matched_loc
                 location_id = matched_loc.id
 
@@ -504,12 +510,14 @@ class DataImportService:
                 if all_locs:
                     location_id = all_locs[0].id
                 else:
-                    new_loc = self.inv_repo.create_location(
+                    new_loc = Location(
                         name="Main Facility",
                         type="warehouse",
                         region="Default",
                         org_id=job.org_id,
                     )
+                    self.db.add(new_loc)
+                    self.db.flush()
                     location_id = new_loc.id
 
             self.inv_service.add_transaction(

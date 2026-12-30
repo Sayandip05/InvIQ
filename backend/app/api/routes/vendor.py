@@ -7,7 +7,7 @@ The system parses rows, matches item names, and creates inventory transactions.
 
 import logging
 from io import BytesIO
-from typing import Optional, List, Dict, Any
+from typing import Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Request, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -428,6 +428,9 @@ def get_invoice_by_upload(
 
     if not invoice:
         raise NotFoundError("VendorInvoice for upload", upload_id)
+
+    if current_user.org_id is None or invoice.org_id != current_user.org_id:
+        raise AuthorizationError("Invoice does not belong to your organization")
 
     if current_user.role == "vendor" and invoice.vendor_user_id != current_user.id:
         raise AuthorizationError("You do not have permission to view this invoice")
