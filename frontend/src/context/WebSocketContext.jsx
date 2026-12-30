@@ -47,16 +47,11 @@ export function WebSocketProvider({ children }) {
                     wsUrl = `${wsBase}/ws/alerts?ticket=${encodeURIComponent(ticket)}`;
                 }
             } catch (err) {
-                console.warn('WebSocket: Ticket request failed, trying session token fallback', err);
+                console.warn('WebSocket: Ticket request failed, skipping connect', err);
             }
 
             if (!wsUrl) {
-                const token = sessionStorage.getItem('access_token') || localStorage.getItem('access_token');
-                if (!token) {
-                    console.warn('WebSocket: no credentials found, skipping connect');
-                    return;
-                }
-                wsUrl = `${wsBase}/ws/alerts?token=${encodeURIComponent(token)}`;
+                return;
             }
 
 

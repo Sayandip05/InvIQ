@@ -13,22 +13,17 @@ Pub/Sub design:
   - If Redis is unavailable: falls back to in-process list (single-worker only)
 """
 
-import asyncio
 import json
 import logging
 import threading
 import secrets
 import time
-from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from typing import Optional, Dict, Any
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 
-from app.core.security import verify_access_token
-from app.core.exceptions import AuthenticationError
-from app.core.dependencies import get_current_user, get_db
+from app.core.exceptions import AppException, AuthenticationError
+from app.core.dependencies import get_current_user
 from app.infrastructure.database.models import User
-from app.infrastructure.database.user_repo import UserRepository
-from app.infrastructure.cache.token_blacklist import is_token_blacklisted
 
 logger = logging.getLogger("smart_inventory.websocket")
 
@@ -37,70 +32,59 @@ router = APIRouter(tags=["WebSocket"])
 # Redis pub/sub channel name
 _ALERT_CHANNEL = "inviq:ws:alerts"
 
-# Single-use WebSocket Tickets (30-second TTL)
-_tickets_lock = threading.Lock()
-_ws_tickets: Dict[str, Dict[str, Any]] = {}
+
+class WebSocketTicketServiceUnavailable(AppException):
+    """Raised when Redis is unavailable for WebSocket single-use ticket operations."""
+
+    status_code = 503
+    error_code = "WEBSOCKET_TICKET_UNAVAILABLE"
+
+
+def _require_ticket_redis():
+    """Return the active Redis client or fail hard — no in-memory ticket fallback."""
+    from app.infrastructure.cache.redis_client import get_redis
+
+    r = get_redis()
+    if r is None:
+        raise WebSocketTicketServiceUnavailable(
+            "Redis is required for WebSocket ticket authentication."
+        )
+    return r
 
 
 def create_ws_ticket(user: User) -> str:
-    """Generate a cryptographically secure, single-use, 30s WebSocket ticket."""
+    """Generate a cryptographically secure, single-use, 30s WebSocket ticket in Redis."""
+    r = _require_ticket_redis()
     ticket = secrets.token_urlsafe(32)
-    exp = time.time() + 30.0
     ticket_payload = {
         "user_id": user.id,
         "username": user.username,
         "org_id": user.org_id,
         "role": user.role,
-        "exp": exp,
+        "exp": time.time() + 30.0,
     }
-
-    # Store in Redis if available
-    try:
-        from app.infrastructure.cache.redis_client import get_redis
-        r = get_redis()
-        if r:
-            r.setex(f"ws_ticket:{ticket}", 30, json.dumps(ticket_payload))
-    except Exception:
-        pass
-
-    with _tickets_lock:
-        _ws_tickets[ticket] = ticket_payload
+    r.setex(f"ws_ticket:{ticket}", 30, json.dumps(ticket_payload))
     return ticket
 
 
 def validate_and_consume_ws_ticket(ticket: str) -> Optional[Dict[str, Any]]:
-    """Validate and immediately consume (delete) a single-use WebSocket ticket from all stores."""
-    result = None
-
-    # 1. Check & delete from Redis
-    try:
-        from app.infrastructure.cache.redis_client import get_redis
-        r = get_redis()
-        if r:
-            data = r.get(f"ws_ticket:{ticket}")
-            if data:
-                r.delete(f"ws_ticket:{ticket}")
-                result = json.loads(data)
-    except Exception:
-        pass
-
-    # 2. Always delete from in-memory store as well
-    now = time.time()
-    with _tickets_lock:
-        expired = [k for k, v in _ws_tickets.items() if v["exp"] < now]
-        for k in expired:
-            _ws_tickets.pop(k, None)
-
-        mem_data = _ws_tickets.pop(ticket, None)
-        if result is None and mem_data and mem_data["exp"] >= now:
-            result = mem_data
-
-    return result
+    """Atomically read and delete a single-use WebSocket ticket from Redis."""
+    r = _require_ticket_redis()
+    key = f"ws_ticket:{ticket}"
+    pipe = r.pipeline()
+    pipe.get(key)
+    pipe.delete(key)
+    data, _ = pipe.execute()
+    if not data:
+        return None
+    payload = json.loads(data)
+    if float(payload.get("exp", 0)) < time.time():
+        return None
+    return payload
 
 
 
 @router.post("/api/websocket/ticket", response_model=dict)
-@router.post("/ws/ticket", response_model=dict)
 def issue_websocket_ticket(current_user: User = Depends(get_current_user)):
     """
     Issue a short-lived (30s), single-use ticket for WebSocket authentication.
@@ -160,7 +144,6 @@ class ConnectionManager:
         disconnected = []
         for connection, meta in self.active_connections.items():
             client_org = meta.get("org_id")
-            client_role = meta.get("role")
 
             if client_org != org_id:
                 continue
@@ -287,59 +270,31 @@ async def websocket_alerts(websocket: WebSocket):
     """
     WebSocket endpoint for real-time stock alerts.
 
-    Supports:
-    1. Single-use ticket (Recommended): /ws/alerts?ticket=<single_use_ticket>
-    2. JWT token (Legacy fallback with revocation check): /ws/alerts?token=<access_token>
-    
-    Rejects unauthenticated, revoked, disabled, or invalid connections BEFORE accepting.
+    Requires a single-use Redis-backed ticket: /ws/alerts?ticket=<single_use_ticket>.
+    Raw JWT tokens in query parameters are strictly rejected to prevent credential leakage.
     """
     ticket = websocket.query_params.get("ticket")
-    token = websocket.query_params.get("token")
 
-    if not ticket and not token:
-        logger.warning("WebSocket rejected: no ticket or token from %s", websocket.client)
-        await websocket.close(code=4001, reason="Authentication ticket or token required")
-        raise AuthenticationError("Authentication ticket or token required")
+    if not ticket:
+        logger.warning("WebSocket rejected: missing ticket from %s", websocket.client)
+        await websocket.close(code=4001, reason="Single-use authentication ticket required")
+        raise AuthenticationError("Single-use authentication ticket required")
 
-    username = "unknown"
-    user_id = None
-
-    # 1. Single-use ticket flow
-    if ticket:
+    try:
         ticket_data = validate_and_consume_ws_ticket(ticket)
-        if not ticket_data:
-            logger.warning("WebSocket rejected: invalid or expired ticket from %s", websocket.client)
-            await websocket.close(code=4001, reason="Invalid or expired ticket")
-            raise AuthenticationError("Invalid or expired ticket")
-        user_id = ticket_data.get("user_id")
-        username = ticket_data.get("username", "unknown")
+    except WebSocketTicketServiceUnavailable:
+        await websocket.close(code=1013, reason="Ticket store unavailable")
+        raise
 
-    # 2. Token fallback flow
-    elif token:
-        if is_token_blacklisted(token):
-            logger.warning("WebSocket rejected: blacklisted token from %s", websocket.client)
-            await websocket.close(code=4001, reason="Token has been revoked")
-            raise AuthenticationError("Token has been revoked")
+    if not ticket_data:
+        logger.warning("WebSocket rejected: invalid or expired ticket from %s", websocket.client)
+        await websocket.close(code=4001, reason="Invalid or expired ticket")
+        raise AuthenticationError("Invalid or expired ticket")
 
-        try:
-            payload = verify_access_token(token)
-            user_id = payload.get("sub")
-            username = payload.get("username", "unknown")
-        except AuthenticationError:
-            logger.warning("WebSocket rejected: invalid token from %s", websocket.client)
-            await websocket.close(code=4001, reason="Invalid or expired token")
-            raise
-
-    # Extract org_id and role from whichever auth path succeeded
-    org_id_for_ws: Optional[int] = None
-    role_for_ws: str = "staff"
-
-    if ticket and ticket_data:
-        org_id_for_ws = ticket_data.get("org_id")
-        role_for_ws = ticket_data.get("role", "staff")
-    elif token and payload:
-        org_id_for_ws = payload.get("org_id")
-        role_for_ws = payload.get("role", "staff")
+    user_id = ticket_data.get("user_id")
+    username = ticket_data.get("username", "unknown")
+    org_id_for_ws: Optional[int] = ticket_data.get("org_id")
+    role_for_ws: str = ticket_data.get("role", "staff")
 
     if user_id:
         try:

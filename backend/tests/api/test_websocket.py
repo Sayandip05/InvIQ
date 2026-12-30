@@ -6,42 +6,97 @@ Uses Starlette's WebSocketTestSession via FastAPI TestClient.
 """
 
 import pytest
+from unittest.mock import patch
 from tests.conftest import get_auth_header
+
+
+class _FakePipeline:
+    def __init__(self, store: dict):
+        self._store = store
+        self._ops = []
+
+    def get(self, key: str):
+        self._ops.append(("get", key))
+        return self
+
+    def delete(self, key: str):
+        self._ops.append(("delete", key))
+        return self
+
+    def execute(self):
+        results = []
+        for op, key in self._ops:
+            if op == "get":
+                results.append(self._store.get(key))
+            elif op == "delete":
+                results.append(1 if self._store.pop(key, None) is not None else 0)
+        return results
+
+
+class _FakeTicketRedis:
+    def __init__(self):
+        self._store = {}
+
+    def setex(self, key: str, _ttl: int, value: str):
+        self._store[key] = value
+        return True
+
+    def pipeline(self):
+        return _FakePipeline(self._store)
+
+
+@pytest.fixture(autouse=True)
+def _ticket_redis(monkeypatch):
+    fake = _FakeTicketRedis()
+    monkeypatch.setattr("app.infrastructure.cache.redis_client.get_redis", lambda: fake)
+    return fake
+
+
+def _issue_ticket(client, user: dict) -> str:
+    headers = get_auth_header(client, user["username"], user["password"])
+    res = client.post("/api/websocket/ticket", headers=headers)
+    assert res.status_code == 200, res.text
+    return res.json()["ticket"]
+
+
+def _open_ws_with_ticket(client, user: dict):
+    ticket = _issue_ticket(client, user)
+    return client.websocket_connect(f"/ws/alerts?ticket={ticket}")
 
 
 class TestWebSocketAuth:
     """Authentication enforcement before connection is accepted."""
 
     def test_no_token_closes_connection(self, client):
-        """Connecting without a token must be rejected (code 4001)."""
+        """Connecting without a ticket must be rejected (code 4001)."""
         with pytest.raises(Exception):
-            # TestClient raises when WS is closed before sending
             with client.websocket_connect("/ws/alerts") as ws:
                 ws.receive_json()
 
-    def test_invalid_token_closes_connection(self, client):
-        """An invalid / expired token must be rejected."""
+    def test_invalid_ticket_closes_connection(self, client):
+        """An invalid / expired ticket must be rejected."""
         with pytest.raises(Exception):
-            with client.websocket_connect("/ws/alerts?token=bad.token.here") as ws:
+            with client.websocket_connect("/ws/alerts?ticket=bad-ticket-here") as ws:
                 ws.receive_json()
 
-    def test_valid_token_accepted(self, client, test_user):
-        """A valid JWT allows the connection to open."""
+    def test_raw_jwt_token_query_rejected(self, client, test_user):
+        """Raw ?token=<jwt> query string must be rejected even with a valid JWT."""
         headers = get_auth_header(client, test_user["username"], test_user["password"])
         token = headers["Authorization"].split(" ")[1]
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/ws/alerts?token={token}") as ws:
+                ws.receive_json()
 
-        with client.websocket_connect(f"/ws/alerts?token={token}") as ws:
-            # Connection is open — server is listening
+    def test_valid_ticket_accepted(self, client, test_user):
+        """A single-use ticket issued for a valid user allows the connection to open."""
+        with _open_ws_with_ticket(client, test_user) as ws:
             ws.send_text("ping")
             data = ws.receive_json()
             assert data["type"] == "pong"
 
-    def test_admin_token_accepted(self, client, admin_user):
-        """Admin JWT also allows connection."""
-        headers = get_auth_header(client, admin_user["username"], admin_user["password"])
-        token = headers["Authorization"].split(" ")[1]
-
-        with client.websocket_connect(f"/ws/alerts?token={token}") as ws:
+    def test_admin_ticket_accepted(self, client, admin_user):
+        """Single-use ticket for admin also allows connection."""
+        with _open_ws_with_ticket(client, admin_user) as ws:
             ws.send_text("ping")
             data = ws.receive_json()
             assert data == {"type": "pong"}
@@ -50,20 +105,15 @@ class TestWebSocketAuth:
 class TestWebSocketPingPong:
     """Keepalive ping / pong protocol."""
 
-    def _open(self, client, test_user):
-        headers = get_auth_header(client, test_user["username"], test_user["password"])
-        token = headers["Authorization"].split(" ")[1]
-        return client.websocket_connect(f"/ws/alerts?token={token}")
-
     def test_ping_returns_pong(self, client, test_user):
-        with self._open(client, test_user) as ws:
+        with _open_ws_with_ticket(client, test_user) as ws:
             ws.send_text("ping")
             msg = ws.receive_json()
             assert msg["type"] == "pong"
 
     def test_multiple_pings(self, client, test_user):
         """Multiple consecutive pings must each receive a pong."""
-        with self._open(client, test_user) as ws:
+        with _open_ws_with_ticket(client, test_user) as ws:
             for _ in range(3):
                 ws.send_text("ping")
                 msg = ws.receive_json()
@@ -72,11 +122,6 @@ class TestWebSocketPingPong:
 
 class TestWebSocketBroadcast:
     """Pending alerts are drained and broadcast to connected clients."""
-
-    def _open(self, client, test_user):
-        headers = get_auth_header(client, test_user["username"], test_user["password"])
-        token = headers["Authorization"].split(" ")[1]
-        return client.websocket_connect(f"/ws/alerts?token={token}")
 
     def test_pending_alert_is_broadcast_on_ping(self, client, test_user):
         """An alert appended to pending_alerts is sent to the client on next ping."""
@@ -90,7 +135,7 @@ class TestWebSocketBroadcast:
         }
         pending_alerts.append(alert_payload)
 
-        with self._open(client, test_user) as ws:
+        with _open_ws_with_ticket(client, test_user) as ws:
             ws.send_text("ping")
             # First message could be the alert OR the pong depending on ordering.
             # Drain up to 2 messages and check the alert appears.
@@ -112,7 +157,7 @@ class TestWebSocketBroadcast:
         from app.api.routes.websocket import pending_alerts
 
         pending_alerts.append({"type": "test_event", "org_id": test_user.get("org_id", 1)})
-        with self._open(client, test_user) as ws:
+        with _open_ws_with_ticket(client, test_user) as ws:
             ws.send_text("ping")
             try:
                 ws.receive_json()
@@ -214,6 +259,13 @@ class TestWebSocketTicketAuth:
             with client.websocket_connect("/ws/alerts?ticket=already-consumed-invalid") as ws:
                 ws.send_text("ping")
                 ws.receive_json()
+
+    def test_issue_ticket_crashes_hard_without_redis(self, client, test_user):
+        """Missing Redis must fail with 503 instead of using an in-memory ticket dict."""
+        headers = get_auth_header(client, test_user["username"], test_user["password"])
+        with patch("app.infrastructure.cache.redis_client.get_redis", return_value=None):
+            res = client.post("/api/websocket/ticket", headers=headers)
+        assert res.status_code == 503
 
 
 class TestTenantScopedAuditAlertRouting:
