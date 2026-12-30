@@ -23,7 +23,6 @@ import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from slowapi import Limiter
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 from app.core.config import settings
@@ -35,18 +34,21 @@ logger = logging.getLogger("smart_inventory.rate_limit")
 
 def get_client_ip(request: Request) -> str:
     """
-    Extract client IP address safely, handling reverse proxies (X-Forwarded-For, X-Real-IP).
+    Extract client IP safely. Only trusts X-Forwarded-For / X-Real-IP when the
+    direct peer IP belongs to settings.trusted_proxy_ips_list to prevent spoofing.
     """
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        # The first IP in the comma-separated list is the client IP
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip.strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "127.0.0.1"
+    peer_ip = request.client.host if (request.client and request.client.host) else "127.0.0.1"
+    trusted_proxies = settings.trusted_proxy_ips_list
+
+    if trusted_proxies and (peer_ip in trusted_proxies or "*" in trusted_proxies):
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        real_ip = request.headers.get("X-Real-IP")
+        if real_ip:
+            return real_ip.strip()
+
+    return peer_ip
 
 
 def get_user_id_or_ip(request: Request) -> str:

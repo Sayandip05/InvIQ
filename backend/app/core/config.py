@@ -26,12 +26,18 @@ import logging
 from pathlib import Path
 from typing import List, Optional
 
-from pydantic import field_validator, model_validator
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger("smart_inventory")
 
 _INSECURE_SECRET = "your-super-secret-key-change-in-production"
+_KNOWN_PLACEHOLDER_SECRETS = {
+    _INSECURE_SECRET,
+    "dev-insecure-secret-key-32-chars-minimum-length",
+    "change-me",
+    "secret",
+}
 
 
 # .env path discovery
@@ -84,6 +90,13 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> List[str]:
         """Parsed CORS origins list — use this in middleware config."""
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    TRUSTED_PROXY_IPS: str = ""
+
+    @property
+    def trusted_proxy_ips_list(self) -> List[str]:
+        """Parsed trusted reverse-proxy IPs whose X-Forwarded-For headers may be trusted."""
+        return [ip.strip() for ip in self.TRUSTED_PROXY_IPS.split(",") if ip.strip()]
 
     # AI / LLM
     GROQ_API_KEY: Optional[str] = None
@@ -236,20 +249,22 @@ class Settings(BaseSettings):
         """
         if self.ENVIRONMENT == "production":
             # Hard failures — server must not start
-            if self.SECRET_KEY == _INSECURE_SECRET:
+            if (
+                not self.SECRET_KEY
+                or self.SECRET_KEY in _KNOWN_PLACEHOLDER_SECRETS
+                or len(self.SECRET_KEY) < 32
+            ):
                 raise ValueError(
-                    "FATAL: SECRET_KEY is still the insecure default! "
+                    "FATAL: SECRET_KEY is missing, insecure, or shorter than 32 characters! "
                     "Generate a secure key with: openssl rand -hex 32"
                 )
-            required = {
-                "DATABASE_URL": self.DATABASE_URL,
-                "SECRET_KEY": self.SECRET_KEY,
-            }
-            missing = [k for k, v in required.items() if not v]
-            if missing:
+            if not self.DATABASE_URL:
                 raise ValueError(
-                    "FATAL: Missing required environment variables for production: "
-                    + ", ".join(missing)
+                    "FATAL: Missing required environment variables for production: DATABASE_URL"
+                )
+            if self.DATABASE_URL.strip().lower().startswith("sqlite"):
+                raise ValueError(
+                    "FATAL: SQLite DATABASE_URL is not supported in production. Use PostgreSQL."
                 )
 
             # Soft warnings — server starts but operator should be aware

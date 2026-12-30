@@ -7,8 +7,10 @@ Configures middleware, routes, exception handlers, and lifecycle events.
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 
 from app.api.routes import analytics, chat, inventory, requisition, auth, admin
 from app.api.routes import vendor as vendor_routes
@@ -42,7 +44,7 @@ def seed_admin_user():
 
     try:
         from app.infrastructure.database.connection import SessionLocal
-        from app.infrastructure.database.models import User, Organization
+        from app.infrastructure.database.models import Organization
 
         with SessionLocal() as db:
             # Seed Admin for local development/testing only if configured
@@ -164,8 +166,17 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_handler)
 try:
     import redis.exceptions
     def _redis_error_fallback(request: Request, exc: Exception):
-        logger.warning("Redis operation failed (%s: %s) — failing open", type(exc).__name__, exc)
-        return None
+        logger.warning("Redis operation failed (%s: %s) — returning 503", type(exc).__name__, exc)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "success": False,
+                "error": {
+                    "code": "CACHE_UNAVAILABLE",
+                    "message": "Cache service temporarily unavailable. Please retry.",
+                },
+            },
+        )
 
     app.add_exception_handler(redis.exceptions.ConnectionError, _redis_error_fallback)
     app.add_exception_handler(redis.exceptions.TimeoutError, _redis_error_fallback)
@@ -179,7 +190,6 @@ except ImportError:
 # RequestLoggerMiddleware must run first so it can pass WebSocket upgrade
 # connections straight through (scope["type"] == "websocket") before
 # CORSMiddleware processes them.
-from slowapi.middleware import SlowAPIMiddleware
 app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(
     CORSMiddleware,

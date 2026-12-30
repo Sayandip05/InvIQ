@@ -15,8 +15,16 @@ from contextlib import contextmanager
 from typing import Optional
 
 from app.infrastructure.cache.redis_client import get_redis
+from app.core.exceptions import AppException
 
 logger = logging.getLogger("smart_inventory.lock")
+
+
+class LockAcquisitionError(AppException):
+    """Raised when a distributed inventory lock cannot be acquired within timeout."""
+
+    status_code = 503
+    error_code = "LOCK_TIMEOUT"
 
 
 @contextmanager
@@ -28,12 +36,9 @@ def redis_distributed_lock(
 ):
     """
     Acquires a distributed lock using Redis SET key token NX EX expire_seconds.
-    
-    Args:
-        lock_name: Identifying resource key (e.g. 'stock:loc_1:item_5')
-        timeout_seconds: Maximum time to wait trying to acquire lock
-        expire_seconds: Lock auto-expiration time in seconds (prevents deadlocks)
-        org_id: Organization tenant ID for key namespace partitioning
+
+    Raises LockAcquisitionError if Redis is active and the lock cannot be acquired
+    within timeout_seconds, preventing unguarded concurrent stock mutations.
     """
     full_lock_key = f"lock:org_{org_id}:{lock_name}" if org_id is not None else f"lock:{lock_name}"
     token = str(uuid.uuid4())
@@ -44,17 +49,22 @@ def redis_distributed_lock(
     if r:
         while time.time() < deadline:
             try:
-                # SET key token NX EX expire_seconds
                 res = r.set(full_lock_key, token, ex=expire_seconds, nx=True)
                 if res:
                     acquired = True
                     break
             except Exception as e:
-                logger.debug("Redis distributed lock error for %s: %s", full_lock_key, e)
-                break
+                logger.warning("Redis distributed lock error for %s: %s", full_lock_key, e)
+                raise LockAcquisitionError(
+                    "Concurrency lock service temporarily unavailable. Please retry."
+                ) from e
             time.sleep(0.02)
+        if not acquired:
+            raise LockAcquisitionError(
+                f"Resource '{lock_name}' is busy; please retry shortly."
+            )
     else:
-        # Graceful in-memory fallback for local development / test suites
+        # Graceful in-memory fallback for single-process local development / test suites
         acquired = True
 
     try:
@@ -62,7 +72,6 @@ def redis_distributed_lock(
     finally:
         if acquired and r:
             try:
-                # Safe release: verify token matches before deleting
                 val = r.get(full_lock_key)
                 if val == token or (isinstance(val, bytes) and val.decode() == token):
                     r.delete(full_lock_key)

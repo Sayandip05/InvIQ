@@ -11,8 +11,10 @@ This wires up the Swagger /docs "Authorize" button automatically.
 Route handlers use Depends() to receive pre-validated user objects.
 """
 
+import logging
 from typing import Annotated, Optional
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.infrastructure.database.connection import get_db
@@ -23,6 +25,7 @@ from app.application.inventory_service import InventoryService
 from app.application.requisition_service import RequisitionService
 from app.core.security import oauth2_scheme, verify_access_token, check_role_permission
 from app.core.exceptions import AuthenticationError, AuthorizationError
+from app.core.rate_limiter import get_client_ip  # noqa: F401
 from app.infrastructure.database.models import User
 
 
@@ -61,9 +64,6 @@ def get_requisition_service(
 
 # Authentication dependency (FastAPI tutorial pattern)
 
-
-import logging
-from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger("smart_inventory.dependencies")
 
@@ -249,13 +249,5 @@ def has_location_access(user: User, target_location_id: int) -> bool:
             return True
         return target_location_id in allowed_ids
     return True
-
-
-def get_client_ip(request: Request) -> str:
-    """Extract client IP from Request headers or client host."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
