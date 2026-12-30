@@ -121,12 +121,12 @@ def test_pdf_report_org_scoping_and_cross_tenant_location_rejection(client, db):
     headers_a = _auth_headers(admin_a)
 
     # 1. Admin A requests PDF report for their own org -> 200 OK (application/pdf)
-    res_ok = client.get("/api/admin/reports/export?report_type=inventory", headers=headers_a)
+    res_ok = client.get("/api/admin/reports/generate?report_type=inventory", headers=headers_a)
     assert res_ok.status_code == 200
     assert "application/pdf" in res_ok.headers.get("content-type", "")
 
     # 2. Admin A attempts to filter report by Org B's location_id -> 404 NotFoundError
-    res_bad_loc = client.get(f"/api/admin/reports/export?report_type=inventory&location_id={loc_b.id}", headers=headers_a)
+    res_bad_loc = client.get(f"/api/admin/reports/generate?report_type=inventory&location_id={loc_b.id}", headers=headers_a)
     assert res_bad_loc.status_code == 404
 
 

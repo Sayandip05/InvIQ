@@ -150,3 +150,40 @@ class TestAdminTenantScoping:
         all_usernames = [u["username"] for u in res.json()["data"]["all_users"]]
         assert "leak_test_user" not in all_usernames
 
+
+class TestAdminSecurityHardening:
+    """Strict organization settings validation and security response headers."""
+
+    def test_update_organization_rejects_unknown_settings_keys(self, client, admin_user):
+        admin_headers = get_auth_header(client, admin_user["username"], admin_user["password"])
+        res = client.put(
+            "/api/admin/organization",
+            json={"settings": {"unexpected_backdoor": True}},
+            headers=admin_headers,
+        )
+        assert res.status_code == 422
+
+    def test_update_organization_rejects_invalid_discount_config(self, client, admin_user):
+        admin_headers = get_auth_header(client, admin_user["username"], admin_user["password"])
+        res = client.put(
+            "/api/admin/organization",
+            json={"settings": {"discount_model": "bogus_model"}},
+            headers=admin_headers,
+        )
+        assert res.status_code == 422
+
+    def test_security_headers_enforce_hsts_and_strict_csp(self, client, admin_user):
+        admin_headers = get_auth_header(client, admin_user["username"], admin_user["password"])
+        res = client.get("/api/admin/overview", headers=admin_headers)
+        assert res.status_code == 200
+        assert "max-age=31536000" in res.headers.get("strict-transport-security", "")
+        csp = res.headers.get("content-security-policy", "")
+        script_src = next(
+            (part.strip() for part in csp.split(";") if part.strip().startswith("script-src")),
+            "",
+        )
+        assert script_src.startswith("script-src ")
+        assert "'unsafe-inline'" not in script_src
+        assert "'unsafe-eval'" not in script_src
+
+

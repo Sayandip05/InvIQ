@@ -6,23 +6,25 @@ access for the platform owner's dashboard.
 """
 
 import logging
-from datetime import datetime, timezone, timedelta
+import secrets
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from typing import Optional, List, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, EmailStr
 
 from app.core.rate_limiter import limiter
 from app.core.dependencies import get_db, require_admin
+from app.core.security import hash_password, validate_password_strength
 
-from app.infrastructure.database.models import User, AuditLog, Organization, Location
+from app.infrastructure.database.models import User, Organization, Location, VendorUpload, VendorInvoice
 from app.infrastructure.database.user_repo import UserRepository
 from app.infrastructure.database.audit_repo import AuditRepository
 from app.application.report_service import ReportService
 from app.application.pdf_report_builder import build_pdf_report
 from fastapi.responses import StreamingResponse
-from app.core.exceptions import NotFoundError, DuplicateError, AuthorizationError
+from app.core.exceptions import NotFoundError, DuplicateError, AuthorizationError, ValidationError
 
 logger = logging.getLogger("smart_inventory.admin")
 
@@ -39,6 +41,31 @@ def _get_caller_org(db: Session, current_user: User) -> Organization:
     return org
 
 
+class TieredSlab(BaseModel):
+    min_bill:     float = Field(ge=0, description="Minimum bill total for this slab (₹)")
+    max_bill:     Optional[float] = Field(default=None, description="Maximum bill total (₹); null = no ceiling")
+    discount_pct: float = Field(ge=0.0, le=100.0, description="Discount percentage for this slab")
+
+
+class OrganizationSettingsPatch(BaseModel):
+    """Strict allowlisted schema for organization settings updates (rejects unknown keys)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fefo_alerts_enabled:     Optional[bool] = None
+    fefo_expiry_days:        Optional[int] = Field(default=None, ge=1, le=365)
+    fefo_warning_days:       Optional[int] = Field(default=None, ge=1, le=365)
+    auto_po_enabled:         Optional[bool] = None
+    auto_reorder:            Optional[bool] = None
+    primary_counter_name:    Optional[str] = Field(default=None, min_length=1, max_length=200)
+    plan_type:               Optional[Literal["single_pharmacy", "multi_pharmacy"]] = None
+    discount_model:          Optional[Literal["flat", "tiered", "none"]] = None
+    flat_discount_pct:       Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    tiered_discount_config:  Optional[List[TieredSlab]] = None
+    manual_discount_cap_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    expiry_alert_days:       Optional[int] = Field(default=None, ge=1, le=365)
+
+
 class UpdatePharmacyOrganizationRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=200)
     address: Optional[str] = None
@@ -46,7 +73,7 @@ class UpdatePharmacyOrganizationRequest(BaseModel):
     email: Optional[str] = None
     gstin: Optional[str] = None
     dl_number: Optional[str] = None
-    settings: Optional[dict] = None
+    settings: Optional[OrganizationSettingsPatch] = None
 
 
 # GET & PUT /admin/organization
@@ -91,7 +118,7 @@ def get_pharmacy_organization(
                 for loc in locations
             ],
             "total_branches": len(locations),
-            "active_branches": len([l for l in locations if l.is_active]),
+            "active_branches": len([loc for loc in locations if loc.is_active]),
         },
     }
 
@@ -124,8 +151,15 @@ def update_pharmacy_organization(
     if body.dl_number is not None:
         org.dl_number = body.dl_number.strip() if body.dl_number else None
     if body.settings is not None:
+        settings_patch = body.settings.model_dump(exclude_none=True)
         merged = dict(org.settings or {})
-        merged.update(body.settings)
+        merged.update(settings_patch)
+        discount_keys = {"discount_model", "flat_discount_pct", "tiered_discount_config"}
+        if any(k in settings_patch for k in discount_keys):
+            from app.application.discount_service import validate_discount_config
+            errors = validate_discount_config(merged)
+            if errors:
+                raise ValidationError("; ".join(errors))
         org.settings = merged
 
     db.commit()
@@ -368,12 +402,6 @@ def get_users_summary(
 
 # SUPPLIER / DISTRIBUTOR MANAGEMENT
 
-import secrets
-from pydantic import BaseModel, Field, EmailStr
-from app.core.security import hash_password, validate_password_strength
-from app.core.exceptions import ValidationError, NotFoundError
-from app.infrastructure.database.models import VendorUpload, VendorInvoice
-
 
 class SupplierCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=200, description="Distributor / wholesaler business name")
@@ -590,12 +618,10 @@ def delete_supplier(
 
 
 
-# GET /admin/reports/generate & /admin/reports/export
+# GET /admin/reports/generate
 
 
-@router.get("/reports")
 @router.get("/reports/generate")
-@router.get("/reports/export")
 @limiter.limit("10/minute")
 def generate_pdf_report(
     request: Request,
@@ -666,12 +692,6 @@ def generate_pdf_report(
 
 
 # Discount Settings
-
-
-class TieredSlab(BaseModel):
-    min_bill:     float = Field(ge=0, description="Minimum bill total for this slab (₹)")
-    max_bill:     Optional[float] = Field(default=None, description="Maximum bill total (₹); null = no ceiling")
-    discount_pct: float = Field(ge=0.0, le=100.0, description="Discount percentage for this slab")
 
 
 class DiscountSettingsRequest(BaseModel):
@@ -781,7 +801,6 @@ def get_monthly_sales_report(
         from app.infrastructure.cache.redis_client import get_redis, is_redis_available
         r = get_redis()
         if r and is_redis_available():
-            import json
             raw = r.hgetall(f"sales:{org_id}:{month_key}")
             if raw:
                 summary = {
