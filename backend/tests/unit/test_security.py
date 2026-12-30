@@ -118,11 +118,13 @@ class TestEmailMaskingAndUploadSecurity:
         assert mask_email(None) is None
         assert mask_email("") == ""
 
-    def test_transcribe_rejects_invalid_files(self, client, test_user):
-        """Ensure audio transcribe endpoint rejects invalid MIME types and empty files."""
+    def test_transcribe_rejects_invalid_files(self, client, admin_user, monkeypatch):
+        """Ensure audio transcribe endpoint rejects invalid MIME types and empty files for admins."""
         import io
+        from app.core.config import settings
         from tests.conftest import get_auth_header
-        headers = get_auth_header(client, test_user["username"], test_user["password"])
+        monkeypatch.setattr(settings, "SARVAM_API_KEY", "test-sarvam-key")
+        headers = get_auth_header(client, admin_user["username"], admin_user["password"])
 
         fake_exe = io.BytesIO(b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00" * 10)
         res1 = client.post("/api/chat/transcribe", files={"file": ("malicious.exe", fake_exe, "application/x-msdownload")}, headers=headers)

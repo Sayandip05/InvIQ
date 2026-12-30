@@ -373,3 +373,20 @@ class TestGraphQLTenantIsolation:
         assert "Tenant 2 Medicine" in item_names_t2
         assert "Tenant 1 Medicine" not in item_names_t2
 
+
+class TestGraphQLSecurityLimits:
+    """Query depth and alias limits protect against DoS queries."""
+
+    def test_deep_query_exceeding_max_depth_rejected(self, db):
+        deep_query = "{ summary { overview { a { b { c { d { e { f } } } } } } } }"
+        result = _exec(deep_query, _ctx(db))
+        assert result.errors is not None
+        assert any("exceeds maximum operation depth" in str(e).lower() for e in result.errors)
+
+    def test_excessive_aliases_rejected(self, db):
+        aliases = " ".join(f"a{i}: summary {{ overview {{ totalItems }} }}" for i in range(11))
+        result = _exec(f"{{ {aliases} }}", _ctx(db))
+        assert result.errors is not None
+        assert any("alias" in str(e).lower() for e in result.errors)
+
+
