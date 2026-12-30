@@ -49,7 +49,22 @@ from datetime import datetime
 
 logger = logging.getLogger("smart_inventory.chat")
 
-router = APIRouter(prefix="/chat", tags=["Chatbot"])
+def _require_chat_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Enforce admin-only + org-scoped access across all AI Assistant endpoints."""
+    if current_user.role != "admin":
+        raise AuthorizationError(
+            "The AI Assistant is reserved for Pharmacy Administrators and Store Owners."
+        )
+    if current_user.org_id is None:
+        raise AuthorizationError("User is not assigned to an organization")
+    return current_user
+
+
+router = APIRouter(
+    prefix="/chat",
+    tags=["Chatbot"],
+    dependencies=[Depends(_require_chat_admin)],
+)
 
 
 # Helpers
@@ -345,17 +360,10 @@ def chat_query(
     request: Request,
     chat_request: ChatRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_chat_admin),
 ):
     if not chat_request.question or len(chat_request.question.strip()) < 3:
         raise ValidationError("Question must be at least 3 characters")
-
-    if current_user.role != "admin":
-        raise AuthorizationError("The AI Assistant is reserved for Pharmacy Administrators and Store Owners.")
-
-    # All users must be assigned to an organization
-    if current_user.org_id is None:
-        raise AuthorizationError("User is not assigned to an organization")
 
     # Verify ownership if continuing an existing conversation
     if chat_request.conversation_id:
@@ -451,7 +459,7 @@ def chat_query(
 def get_chat_history(
     conversation_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_chat_admin),
 ):
     session = db.query(ChatSession).filter(ChatSession.id == conversation_id).first()
     if not session:
@@ -471,7 +479,7 @@ def clear_chat_history(
     conversation_id: str,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_chat_admin),
 ):
     session = db.query(ChatSession).filter(ChatSession.id == conversation_id).first()
     if not session:
@@ -487,7 +495,7 @@ def clear_chat_history(
 
 @router.get("/suggestions")
 def get_question_suggestions(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_chat_admin),
 ):
 
     return {
@@ -540,7 +548,7 @@ def get_question_suggestions(
 @router.get("/sessions")
 def get_chat_sessions(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_chat_admin),
 ):
     # Filter sessions by the current user only
     db_sessions = (
@@ -585,7 +593,7 @@ ALLOWED_AUDIO_MIME_TYPES = {
 async def transcribe_audio(
     request: Request,
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_chat_admin),
 ):
     """
     Transcribe spoken English audio to text using Sarvam AI Saaras v3 STT.

@@ -76,7 +76,6 @@ function AppContent() {
             {/* ── Staff (auth required) ─────────────────────────────── */}
             <Route element={<ProtectedRoute requiredRole="staff" />}>
               <Route path="/staff" element={<StaffRequisition />} />
-              <Route path="/staff/chat" element={<Chatbot />} />
               <Route path="/staff/billing" element={<BillingCounter />} />
               <Route path="/billing" element={<BillingCounter />} />
             </Route>
@@ -98,11 +97,11 @@ function AppContent() {
               <Route path="billing" element={<BillingCounter />} />
               <Route path="inventory" element={<Inventory />} />
               <Route path="stock-acquisition" element={<DataEntry />} />
-              <Route path="chat" element={<Chatbot />} />
               <Route path="requisitions" element={<Navigate to="/admin/stock-acquisition" replace />} />
               <Route path="organization" element={<OrganizationSettings />} />
               {/* Auth-required management pages */}
               <Route element={<ProtectedRoute requiredRole="admin" />}>
+                <Route path="chat" element={<Chatbot />} />
                 <Route path="suppliers-and-staff" element={<SuppliersAndStaff />} />
                 <Route path="suppliers" element={<SuppliersAndStaff initialTab="suppliers" />} />
                 <Route path="users" element={<SuppliersAndStaff initialTab="staff" />} />

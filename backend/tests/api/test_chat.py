@@ -74,6 +74,24 @@ class TestChatQuery:
         assert response.status_code == 403
         assert "reserved for Pharmacy Administrators" in response.json()["error"]["message"]
 
+    def test_all_chat_endpoints_reject_staff(self, client, test_user):
+        """Staff must have zero AI/chat access across every /api/chat/* endpoint."""
+        headers = get_auth_header(client, test_user["username"], test_user["password"])
+        checks = [
+            client.get("/api/chat/sessions", headers=headers),
+            client.get("/api/chat/suggestions", headers=headers),
+            client.get("/api/chat/history/conv_any", headers=headers),
+            client.delete("/api/chat/history/conv_any", headers=headers),
+            client.post(
+                "/api/chat/transcribe",
+                files={"file": ("test.webm", b"\x1a\x45\xdf\xa3" + b"0" * 40, "audio/webm")},
+                headers=headers,
+            ),
+        ]
+        for resp in checks:
+            assert resp.status_code == 403
+            assert "reserved for Pharmacy Administrators" in resp.json()["error"]["message"]
+
     def test_query_too_short_rejected(self, client, admin_user):
         headers = get_auth_header(client, admin_user["username"], admin_user["password"])
         response = client.post(

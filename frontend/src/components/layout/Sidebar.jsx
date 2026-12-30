@@ -44,6 +44,10 @@ const Sidebar = () => {
     const location = useLocation();
 
     const roleInfo = user?.role ? ROLE_LABELS[user.role] : null;
+    const effectiveRole = isGuest ? 'guest' : user?.role;
+    const visibleNavItems = ALL_NAV_ITEMS.filter(
+        (item) => !effectiveRole || item.roles.includes(effectiveRole)
+    );
 
     const handleLogout = async () => {
         await logout();
@@ -107,7 +111,7 @@ const Sidebar = () => {
 
             {/* ── Navigation Items ──────────────────────────────────────── */}
             <nav className="mt-4 flex-1 space-y-1 overflow-y-auto">
-                {ALL_NAV_ITEMS.map((item) => (
+                {visibleNavItems.map((item) => (
                     <React.Fragment key={item.path}>
                         {item.divider && !collapsed && (
                             <div className="pt-3 pb-1">
