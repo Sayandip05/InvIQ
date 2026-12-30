@@ -55,12 +55,21 @@ def cache_get(key: str) -> Optional[Any]:
     """
     Retrieve a cached value by key.
 
-    Uses high-performance L1 in-memory check first (sub-millisecond),
-    falling back to L2 Redis on L1 miss and repopulating L1.
+    Uses Redis directly when available so invalidations across workers take
+    effect immediately. Falls back to process-local memory only when Redis is absent.
     """
     full_key = f"{_PREFIX}{key}"
 
-    # 1. Fast L1 in-memory check (<0.1ms)
+    r = get_redis()
+    if r:
+        try:
+            raw = r.get(full_key)
+            if raw is not None:
+                return json.loads(raw)
+        except Exception as e:
+            logger.debug("cache_get Redis failed key=%s: %s", key, e)
+        return None
+
     with _local_cache_lock:
         item = _local_cache.get(full_key)
         if item is not None:
@@ -69,47 +78,29 @@ def cache_get(key: str) -> Optional[Any]:
                 return val
             _local_cache.pop(full_key, None)
 
-    # 2. L2 Redis check
-    r = get_redis()
-    if r:
-        try:
-            raw = r.get(full_key)
-            if raw is not None:
-                val = json.loads(raw)
-                # Populate L1 cache for subsequent requests (default 30s local TTL)
-                with _local_cache_lock:
-                    _local_cache[full_key] = (time.time() + min(30, DEFAULT_TTL), val)
-                return val
-        except Exception as e:
-            logger.debug("cache_get Redis failed key=%s: %s", key, e)
-
     return None
-
 
 
 def cache_set(key: str, value: Any, ttl: int = DEFAULT_TTL) -> bool:
     """
     Store a JSON-serializable value with TTL.
 
-    Returns True if stored in Redis, False if Redis unavailable.
-    Also updates in-memory fallback cache.
+    Returns True if stored in Redis, False if using local fallback.
     """
     full_key = f"{_PREFIX}{key}"
     r = get_redis()
-    stored_in_redis = False
     if r:
         try:
             r.setex(full_key, ttl, json.dumps(value, default=str))
-            stored_in_redis = True
+            return True
         except Exception as e:
             logger.debug("cache_set Redis failed key=%s: %s", key, e)
 
-    # Always keep in-memory cache in sync
     with _local_cache_lock:
         _cleanup_local_cache_if_needed()
         _local_cache[full_key] = (time.time() + ttl, value)
 
-    return stored_in_redis
+    return False
 
 
 

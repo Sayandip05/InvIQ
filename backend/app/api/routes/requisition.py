@@ -34,8 +34,6 @@ _caller_org_id = get_caller_org_id
 _has_location_access = has_location_access
 
 
-@router.post("", status_code=201)
-@router.post("/")
 @router.post("/create")
 @limiter.limit("20/minute")
 def create_requisition(
@@ -67,8 +65,6 @@ def create_requisition(
 
 
 
-@router.get("")
-@router.get("/")
 @router.get("/list")
 def list_requisitions(
     status: Optional[str] = None,

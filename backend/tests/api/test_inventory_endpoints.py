@@ -402,3 +402,38 @@ class TestInventoryReset:
         assert response.status_code == 200
         data = response.json()
         assert data["success"] is True
+
+
+def test_near_expiry_returns_net_remaining_batch_stock(client, db, admin_user):
+    """Near-expiry must sum net batch stock (received - issued) without double-counting."""
+    from datetime import date, timedelta
+    from app.infrastructure.database.models import Location, Item, InventoryTransaction
+
+    headers = get_auth_header(client, admin_user["username"], admin_user["password"])
+    loc = Location(org_id=1, name="Expiry Test Loc", type="retail_counter", region="East")
+    item = Item(org_id=1, name="NearExpiryMed", category="antibiotics", unit="tablet", min_stock=5)
+    db.add_all([loc, item])
+    db.commit()
+    db.refresh(loc)
+    db.refresh(item)
+
+    exp_dt = date.today() + timedelta(days=15)
+    db.add_all([
+        InventoryTransaction(
+            org_id=1, location_id=loc.id, item_id=item.id, date=date.today(),
+            opening_stock=0, received=50, issued=0, closing_stock=50,
+            batch_number="BT-NET-1", expiry_date=exp_dt,
+        ),
+        InventoryTransaction(
+            org_id=1, location_id=loc.id, item_id=item.id, date=date.today(),
+            opening_stock=50, received=0, issued=35, closing_stock=15,
+            batch_number="BT-NET-1", expiry_date=exp_dt,
+        ),
+    ])
+    db.commit()
+
+    res = client.get(f"/api/inventory/near-expiry?days=30&location_id={loc.id}", headers=headers)
+    assert res.status_code == 200
+    rows = [r for r in res.json()["data"] if r["batch_number"] == "BT-NET-1"]
+    assert len(rows) == 1
+    assert rows[0]["stock"] == 15

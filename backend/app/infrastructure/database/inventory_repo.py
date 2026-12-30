@@ -12,7 +12,6 @@ from app.core.exceptions import DatabaseError, DuplicateError, ValidationError
 logger = logging.getLogger("smart_inventory.repo.inventory")
 
 
-import time
 class InventoryRepository:
     """Encapsulates all inventory-related database operations."""
 
@@ -290,6 +289,8 @@ class InventoryRepository:
                 InventoryTransaction.location_id == location_id,
                 InventoryTransaction.item_id == item_id,
                 InventoryTransaction.batch_number.isnot(None),
+                (InventoryTransaction.expiry_date.is_(None))
+                | (InventoryTransaction.expiry_date >= date.today()),
             )
             .group_by(InventoryTransaction.batch_number, InventoryTransaction.expiry_date)
             .all()
@@ -308,6 +309,25 @@ class InventoryRepository:
         # Sort FEFO: earliest expiry first, nulls at the end
         available_batches.sort(key=lambda b: (b["expiry_date"] is None, b["expiry_date"]))
         return available_batches
+
+    def get_expired_stock_qty(self, location_id: int, item_id: int) -> int:
+        """Return total net remaining units in batches whose expiry_date has already passed."""
+        rows = (
+            self.db.query(
+                func.sum(InventoryTransaction.received).label("total_received"),
+                func.sum(InventoryTransaction.issued).label("total_issued"),
+            )
+            .filter(
+                InventoryTransaction.location_id == location_id,
+                InventoryTransaction.item_id == item_id,
+                InventoryTransaction.batch_number.isnot(None),
+                InventoryTransaction.expiry_date.isnot(None),
+                InventoryTransaction.expiry_date < date.today(),
+            )
+            .group_by(InventoryTransaction.batch_number, InventoryTransaction.expiry_date)
+            .all()
+        )
+        return sum(max(0, (r.total_received or 0) - (r.total_issued or 0)) for r in rows)
 
     def create_transaction(self, flush_only: bool = False, **kwargs) -> InventoryTransaction:
 

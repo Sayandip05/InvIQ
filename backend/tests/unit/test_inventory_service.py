@@ -290,3 +290,17 @@ class TestInventoryService:
                 transaction_date=date(2026, 4, 6),
                 items_data=items_data,
             )
+
+    def test_dispense_by_barcode_blocks_expired_stock(self, service, mock_repo):
+        """FEFO dispense must never allocate already-expired batches."""
+        from app.core.exceptions import InsufficientStockError
+
+        mock_item = Mock(id=5, name="Expired Med", unit="tablet", mrp=10.0, purchase_rate=5.0, min_stock=5, barcode="EXP123", packagings=[])
+        mock_repo.get_packaging_by_barcode.return_value = None
+        mock_repo.get_item_by_barcode.return_value = mock_item
+        mock_repo.get_latest_transaction.return_value = Mock(closing_stock=20)
+        mock_repo.get_expired_stock_qty.return_value = 20
+        mock_repo.get_available_batches_fefo.return_value = []
+
+        with pytest.raises(InsufficientStockError, match="expired"):
+            service.dispense_by_barcode(barcode_or_id="EXP123", location_id=1, quantity=2, org_id=1)

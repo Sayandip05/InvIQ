@@ -38,7 +38,6 @@ from app.application.cache_service import (
 from app.infrastructure.database.inventory_repo import InventoryRepository
 from app.infrastructure.database.models import User, Item, Location, InventoryTransaction
 from app.api.schemas.inventory_schemas import (
-    TransactionItem,
     SingleTransactionRequest,
     BulkTransactionRequest,
     CreateLocationRequest,
@@ -119,7 +118,6 @@ def get_all_items(
 
 
 
-@router.get("/locations/{location_id}/items")
 @router.get("/location/{location_id}/items")
 def get_location_items(
     location_id: int,
@@ -580,7 +578,6 @@ def reset_inventory_data(
     }
 
 
-@router.post("/transactions")
 @router.post("/transaction")
 @limiter.limit("30/minute")
 def add_single_transaction(
@@ -615,7 +612,6 @@ def add_single_transaction(
     return result
 
 
-@router.post("/transactions/batch")
 @router.post("/bulk-transaction")
 @limiter.limit("10/minute")
 def add_bulk_transactions(
@@ -659,7 +655,6 @@ def add_bulk_transactions(
     return result
 
 
-@router.post("/dispenses")
 @router.post("/scan-dispense")
 @limiter.limit("60/minute")
 def scan_dispense_item(
@@ -708,16 +703,17 @@ def get_near_expiry_items(
     Returns item name, category, batch number, expiry date, location, and days remaining.
     """
     from datetime import date, timedelta
+    from sqlalchemy import func
     org_id = _caller_org_id(current_user)
     cutoff = date.today() + timedelta(days=days)
 
+    net_expr = func.sum(InventoryTransaction.received) - func.sum(InventoryTransaction.issued)
     q = (
         db.query(
-            InventoryTransaction.id,
+            func.min(InventoryTransaction.id).label("id"),
             InventoryTransaction.batch_number,
             InventoryTransaction.expiry_date,
-            InventoryTransaction.closing_stock,
-            InventoryTransaction.received,
+            net_expr.label("net_stock"),
             Item.name.label("item_name"),
             Item.category.label("category"),
             Location.name.label("location_name"),
@@ -726,7 +722,7 @@ def get_near_expiry_items(
         .join(Item, InventoryTransaction.item_id == Item.id)
         .join(Location, InventoryTransaction.location_id == Location.id)
         .filter(
-            InventoryTransaction.expiry_date != None,
+            InventoryTransaction.expiry_date.isnot(None),
             InventoryTransaction.expiry_date >= date.today(),
             InventoryTransaction.expiry_date <= cutoff,
         )
@@ -738,7 +734,22 @@ def get_near_expiry_items(
     if category:
         q = q.filter(Item.category == category)
 
-    rows = q.order_by(InventoryTransaction.expiry_date.asc()).limit(100).all()
+    rows = (
+        q.group_by(
+            InventoryTransaction.location_id,
+            InventoryTransaction.item_id,
+            InventoryTransaction.batch_number,
+            InventoryTransaction.expiry_date,
+            Item.name,
+            Item.category,
+            Location.name,
+            Location.id,
+        )
+        .having(net_expr > 0)
+        .order_by(InventoryTransaction.expiry_date.asc())
+        .limit(100)
+        .all()
+    )
 
     return {
         "success": True,
@@ -750,7 +761,7 @@ def get_near_expiry_items(
                 "batch_number": row.batch_number,
                 "expiry_date": str(row.expiry_date),
                 "days_remaining": (row.expiry_date - date.today()).days,
-                "stock": row.closing_stock if (row.closing_stock is not None and row.closing_stock > 0) else (row.received or 1),
+                "stock": int(row.net_stock or 0),
                 "location_name": row.location_name,
                 "location_id": row.location_id,
             }

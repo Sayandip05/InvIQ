@@ -5,8 +5,10 @@ Raises exceptions instead of returning error dicts for consistency with
 the rest of the application's error handling pattern.
 """
 
+from datetime import date, timedelta
+from sqlalchemy import func
 from sqlalchemy.orm import Session
-from typing import List, Dict, Any, Optional
+from typing import Dict, Any, Optional
 from app.infrastructure.database.analytics_repo import (
     get_latest_stock_health,
     get_critical_alerts,
@@ -174,11 +176,8 @@ class AnalyticsService:
                 {"name": loc, "value": qty} for loc, qty in location_stock.items()
             ]
 
-            from datetime import date, timedelta
-
             status_counts = {"CRITICAL": 0, "WARNING": 0, "HEALTHY": 0}
             for item in stock_health:
-                # Use .get() to avoid KeyError on unexpected/None health_status values.
                 status_counts[item.health_status] = status_counts.get(item.health_status, 0) + 1
 
             status_data = [
@@ -195,22 +194,21 @@ class AnalyticsService:
                 if count > 0
             ]
 
-            # Query real upcoming medicine batch expirations over upcoming 12 months
-            from datetime import date, timedelta
+            # Query net active batch expirations over upcoming 12 months
             today = date.today()
             max_horizon = today + timedelta(days=365)
             month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
+            net_expr = func.sum(InventoryTransaction.received) - func.sum(InventoryTransaction.issued)
             expiry_q = (
                 db.query(
                     InventoryTransaction.expiry_date,
-                    InventoryTransaction.closing_stock,
-                    InventoryTransaction.received,
+                    net_expr.label("net_stock"),
                 )
                 .join(Location, InventoryTransaction.location_id == Location.id)
                 .join(Item, InventoryTransaction.item_id == Item.id)
                 .filter(
-                    InventoryTransaction.expiry_date != None,
+                    InventoryTransaction.expiry_date.isnot(None),
                     InventoryTransaction.expiry_date >= today,
                     InventoryTransaction.expiry_date <= max_horizon,
                 )
@@ -222,14 +220,22 @@ class AnalyticsService:
             if category:
                 expiry_q = expiry_q.filter(Item.category == category)
 
-            expiry_batches = expiry_q.all()
+            expiry_batches = (
+                expiry_q.group_by(
+                    InventoryTransaction.location_id,
+                    InventoryTransaction.item_id,
+                    InventoryTransaction.batch_number,
+                    InventoryTransaction.expiry_date,
+                )
+                .having(net_expr > 0)
+                .all()
+            )
 
             expiry_counts: Dict[str, int] = {}
             for b in expiry_batches:
                 if b.expiry_date:
                     m_key = b.expiry_date.strftime("%b")
-                    qty = b.closing_stock if (b.closing_stock is not None and b.closing_stock > 0) else (b.received or 1)
-                    expiry_counts[m_key] = expiry_counts.get(m_key, 0) + int(qty)
+                    expiry_counts[m_key] = expiry_counts.get(m_key, 0) + int(b.net_stock or 0)
 
             expiry_timeline = []
 

@@ -83,11 +83,16 @@ class InventoryService:
             # 1. Acquire transaction-level advisory lock on (location_id, item_id) to eliminate first-write races
             self.repo.acquire_advisory_lock(location_id, item_id)
 
-            # Resolve the owning organization (tenant-scoped transactions require it)
+            # Resolve the owning organization and validate location tenancy
             item = self.repo.get_item_by_id(item_id)
             if item is None:
                 raise ValidationError(f"Item {item_id} does not exist")
             org_id = item.org_id
+
+            location = self.repo.get_location_by_id(location_id)
+            loc_org_id = getattr(location, "org_id", None) if location is not None else None
+            if isinstance(org_id, int) and isinstance(loc_org_id, int) and loc_org_id != org_id:
+                raise ValidationError("Location and item do not belong to the same organization")
 
             # 2. Reject backdated entries if later activity already exists for this item/location
             if self.repo.has_later_transactions(location_id, item_id, transaction_date) is True:
@@ -211,10 +216,12 @@ class InventoryService:
             }
 
         except (ValidationError, DatabaseError):
-            self.repo.rollback()
+            if not flush_only:
+                self.repo.rollback()
             raise
         except Exception as e:
-            self.repo.rollback()
+            if not flush_only:
+                self.repo.rollback()
             logger.error("Unexpected error in add_transaction: %s", str(e))
             raise DatabaseError(f"Failed to add transaction: {str(e)}")
 
@@ -364,16 +371,22 @@ class InventoryService:
 
         from app.infrastructure.cache.redis_lock import redis_distributed_lock
 
-        with redis_distributed_lock(f"stock:{location_id}:{item.id}", org_id=org_id):
-            # 2. Check current stock level at this pharmacy location in base units
+        with redis_distributed_lock(f"stock:{location_id}:{item.id}", org_id=org_id) as acquired:
+            if not acquired:
+                raise DatabaseError("Unable to acquire inventory lock; please retry")
+            # 2. Check dispensable (non-expired) stock level at this pharmacy location in base units
             current_stock = self.get_latest_stock(location_id, item.id) or 0
-            if current_stock < base_qty_to_dispense:
+            expired_qty = self.repo.get_expired_stock_qty(location_id, item.id)
+            dispensable_stock = max(0, current_stock - expired_qty)
+            if dispensable_stock < base_qty_to_dispense:
+                expired_note = f" ({expired_qty} {item.unit} expired)" if expired_qty > 0 else ""
                 raise InsufficientStockError(
-                    f"Insufficient stock for {item.name}: only {current_stock} {item.unit} available at this counter "
+                    f"Insufficient non-expired stock for {item.name}: only {dispensable_stock} {item.unit} "
+                    f"available at this counter{expired_note} "
                     f"(requested {quantity} {packaging_unit} = {base_qty_to_dispense} {item.unit})"
                 )
 
-            # 3. Find active batches with positive available stock (FEFO Order)
+            # 3. Find active non-expired batches with positive available stock (FEFO Order)
             available_batches = self.repo.get_available_batches_fefo(location_id, item.id)
 
             remaining_to_dispense = base_qty_to_dispense
@@ -446,8 +459,11 @@ class InventoryService:
             # 5. Targeted cache invalidation for real-time reactivity
             try:
                 from app.application.cache_service import cache_invalidate_pattern
-                cache_invalidate_pattern(f"ref:location_items:{location_id}")
-                cache_invalidate_pattern(f"analytics:alerts:*")
+                if org_id is not None:
+                    cache_invalidate_pattern(f"ref:location_items:{org_id}:{location_id}")
+                else:
+                    cache_invalidate_pattern(f"ref:location_items:*:{location_id}")
+                cache_invalidate_pattern("analytics:*")
             except Exception as e:
                 logger.debug("Cache invalidation skipped: %s", e)
 
