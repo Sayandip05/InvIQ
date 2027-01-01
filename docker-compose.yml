@@ -40,11 +40,11 @@ x-backend-env: &backend-env
   LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
   LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1024}
   
-  # Gemini Embeddings & Vector Store (Qdrant)
+  # Gemini Embeddings & Vector Store (Docker Qdrant)
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
-  QDRANT_ENABLED: ${QDRANT_ENABLED:-false}
-  QDRANT_URL: ${QDRANT_URL:-}
+  QDRANT_ENABLED: ${QDRANT_ENABLED:-true}
+  QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
   QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   QDRANT_COLLECTION: ${QDRANT_COLLECTION:-chat_memory}
   
@@ -129,6 +129,19 @@ services:
     networks:
       - inviq_network
 
+  # ── 2b. Qdrant Vector Store ───────────────────────────────────────────────
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: inviq_dev_qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - inviq_network
+
   # ── 3. FastAPI Application ────────────────────────────────────────────────
   app:
     build:
@@ -144,6 +157,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      qdrant:
+        condition: service_started
     environment:
       <<: *backend-env
 
@@ -213,6 +228,8 @@ volumes:
   postgres_data:
     driver: local
   redis_data:
+    driver: local
+  qdrant_data:
     driver: local
 
 networks:

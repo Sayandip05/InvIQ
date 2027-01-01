@@ -47,9 +47,9 @@ class VectorMemory:
             logger.info("Qdrant disabled via config — running without vector memory")
             return
 
-        if not settings.QDRANT_URL or not settings.QDRANT_API_KEY:
+        if not settings.QDRANT_URL:
             logger.warning(
-                "QDRANT_URL or QDRANT_API_KEY not set — running without vector memory"
+                "QDRANT_URL not set — running without vector memory"
             )
             return
 
@@ -60,27 +60,27 @@ class VectorMemory:
             return
 
         try:
-            # Ensure proper port on Qdrant Cloud endpoints
+            # Ensure proper port on Qdrant Cloud endpoints while preserving local Docker URLs
             url = settings.QDRANT_URL.strip()
             if url and not url.endswith(":6333") and "cloud.qdrant.io" in url:
                 url = f"{url}:6333"
 
             self._client = QdrantClient(
                 url=url,
-                api_key=settings.QDRANT_API_KEY,
+                api_key=settings.QDRANT_API_KEY or None,
                 timeout=5,
             )
             self._ensure_collection()
             self._available = True
             logger.info(
-                "Qdrant Cloud initialized with Gemini Embeddings → cluster: %s, collection: %s, model: %s (%dd)",
+                "Qdrant initialized with Gemini Embeddings → cluster: %s, collection: %s, model: %s (%dd)",
                 url,
                 self._collection,
                 self._model,
                 self._dim,
             )
         except Exception as e:
-            logger.warning("Qdrant Cloud unavailable — vector memory disabled: %s", e)
+            logger.warning("Qdrant unavailable — vector memory disabled: %s", e)
             self._available = False
             self._client = None
 

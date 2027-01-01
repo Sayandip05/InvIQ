@@ -35,9 +35,12 @@ class TestVectorMemoryLifecycle:
     """Test availability, collection creation, add_message and search."""
 
     def test_availability_flags_and_disabled_state(self):
-        """Test active state with credentials vs disabled when configs are missing."""
+        """Test active state with credentials (and keyless Docker Qdrant) vs disabled."""
         mem_ok, _ = _make_memory(enabled=True)
         assert mem_ok.is_available is True
+
+        mem_docker, _ = _make_memory(enabled=True, url="http://localhost:6333", api_key="")
+        assert mem_docker.is_available is True
 
         with patch("app.infrastructure.vector_store.vector_store.settings") as s:
             s.QDRANT_ENABLED = False

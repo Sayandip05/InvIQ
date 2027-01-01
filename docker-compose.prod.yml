@@ -7,7 +7,7 @@
 # Cloud Infrastructure:
 #   - Database: Supabase PostgreSQL (via DATABASE_URL)
 #   - Redis Broker & Cache: Upstash Redis (via REDIS_URL)
-#   - Vector Store: Qdrant Cloud (via QDRANT_URL & QDRANT_API_KEY)
+#   - Vector Store: Docker Qdrant (via QDRANT_URL=http://qdrant:6333)
 #   - Blob Storage: Azure Blob Storage (via AZURE_STORAGE_CONNECTION_STRING)
 #
 # Usage (Production):
@@ -39,11 +39,11 @@ x-backend-env: &backend-env
   LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
   LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1024}
   
-  # Gemini Embeddings & Vector Store (Qdrant)
+  # Gemini Embeddings & Vector Store (Docker Qdrant)
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
   QDRANT_ENABLED: ${QDRANT_ENABLED:-true}
-  QDRANT_URL: ${QDRANT_URL:-}
+  QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
   QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   QDRANT_COLLECTION: ${QDRANT_COLLECTION:-chat_memory}
   
@@ -96,6 +96,19 @@ x-backend-env: &backend-env
   AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-}
 
 services:
+  # ── 0. Qdrant Vector Store ────────────────────────────────────────────────
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: inviq_prod_qdrant
+    restart: always
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - inviq_prod_network
+
   # ── 1. FastAPI Application ────────────────────────────────────────────────
   app:
     build:
@@ -106,6 +119,9 @@ services:
     restart: always
     ports:
       - "8000:8000"
+    depends_on:
+      qdrant:
+        condition: service_started
     environment:
       <<: *backend-env
 
@@ -164,7 +180,11 @@ services:
     networks:
       - inviq_prod_network
 
-# ── Networks ───────────────────────────────────────────────────────────────
+# ── Volumes & Networks ─────────────────────────────────────────────────────
+volumes:
+  qdrant_data:
+    driver: local
+
 networks:
   inviq_prod_network:
     driver: bridge
