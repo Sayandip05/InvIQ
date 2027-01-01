@@ -9,7 +9,7 @@
 Independent retail medical stores and local pharmacy chains in Tier-2/3 cities lose significant revenue every month due to **expired medications (FEFO loss)**, missed customer sales from sudden stockouts, and manual paper-heavy distributor bills. **InvIQ provides a simple, ultra-fast, mobile-friendly platform tailored specifically for chemist shop owners:**
 
 1. **Zero Expiry Loss (FEFO)**: Real-time alerts for batches approaching expiry (configurable horizon, default 60 days) so chemists can return stock to distributors on time.
-2. **Counter Dispensing & POS (In Development)**: Counter billing workflow and checkout interface currently under active development.
+2. **Counter Dispensing & POS (Optional — Blocked / Future Roadmap)**: Counter billing workflow is optional for current production and tracked in the Blocked / Future Roadmap section below.
 3. **1-Click Distributor Bill Ingest**: Upload wholesaler Excel delivery manifests to auto-increment live stock in seconds.
 4. **Single & Multi-Shop Chains**: Centralized dashboard to track stock across 1 to 10+ shop counters from a phone or tablet.
 
@@ -40,12 +40,12 @@ Independent retail medical stores and local pharmacy chains in Tier-2/3 cities l
 
 ## ✨ Key Capabilities
 
-- 🚧 **Counter Billing & POS (In Development)** - Retail checkout & counter billing module is currently in active development (prototype preview; not functional for live production transactions).
+- 🚧 **Counter Billing & POS (Optional / Blocked for Future Release)** - Retail checkout & counter billing module is optional and paused from the active production path; see [Blocked / Future Roadmap](#-blocked--future-roadmap) for what blocks completion.
 - 💊 **Streamlined Inventory Catalog** - Intuitive item stock management tracking available units, reorder levels, batches, and storage facilities without confusing packaging tiers or complex multipliers.
 - 📈 **Dynamic Expiry Risk Forecast & Analytics** - Dynamic spline line trajectory modeling 6-month batch expiration timelines against critical safe action margins, coupled with an optimal health distribution chart.
 - 📦 **FEFO Expiry Loss Shield** - Proactive batch-expiry alerts (configurable horizon, default 60 days) to rotate stock before it expires.
 - 🚚 **Supplier & Distributor Management** - Direct vendor portal with 1-click Excel delivery manifest ingestion and automated PDF invoices stored in Azure Blob Storage.
-- 🤖 **AI Chemist Assistant** - Ask questions in plain English: *"What medicines are running low in Counter 1?"* (System operates strictly in English).
+- 🤖 **AI Chemist Assistant (Admin-Only)** - Ask questions in plain English: *"What medicines are running low in Counter 1?"* (Strictly restricted to Pharmacy Administrators; staff and vendor roles have zero AI access).
 - 📊 **Real-Time Clean Analytics** - Live stock counts, critical shortages, cold-chain fridge monitoring, and store-by-store breakdowns.
 - 🔐 **Enterprise Multi-Tenant Security** - Non-nullable `org_id` on tenant master tables (child tables derive tenancy via item/location), HttpOnly SameSite auth cookies, CSP headers, issued-at (`iat`) token invalidation, cryptographic Google OAuth ID-token verification, and tenant-scoped Redis pub/sub.
 - ☁️ **Dual Environment Architecture** - Strictly separated `DEVELOPMENT` (local dev & rapid testing) and `PRODUCTION` (containerized Azure App Service / Cloud with Alembic migrations).
@@ -390,6 +390,18 @@ For detailed documentation, see the `/docs` folder:
 # Run with coverage report
 ./venv/bin/pytest backend/tests/ --cov=app --cov-report=term-missing
 ```
+
+---
+
+## 🚧 Blocked / Future Roadmap
+
+### Counter Billing & POS Module (Optional)
+
+Counter Billing & POS (`BillingCounter.jsx` / `/api/billing/*`) is **optional** for the core inventory, requisition, vendor delivery, and analytics workflows and is **blocked for future development** due to:
+
+1. **Frontend ↔ Backend Contract Mismatch**: `frontend/src/features/billing/api.js` and `useBillingCounter.js` reference unimplemented endpoints (`DELETE /billing/sessions/{id}/items/{itemId}`, `POST .../close`, `POST .../cancel`) and mismatched request/response shapes compared to `backend/app/api/routes/billing.py` (`POST .../checkout`, `DELETE /billing/sessions/{id}`, `ScanItemRequest`).
+2. **Hardware Barcode Scanner Dependency**: The counter scanner inputs in `BillingCounter.jsx` are intentionally disabled hardware placeholders pending physical scanner integration and keyboard-wedge event handling.
+3. **UOM Packaging Dependency**: Multi-tier packaging (`ItemPackaging` / `get_packaging_by_barcode` / `test_uom_integration.py`) was removed from active inventory workflows, so POS multi-unit cart pricing and void batch restoration require redesigning around flat base units or re-enabling UOM packaging.
 
 ---
 
