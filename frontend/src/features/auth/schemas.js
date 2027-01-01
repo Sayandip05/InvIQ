@@ -10,6 +10,16 @@ export const signInSchema = z.object({
     .min(1, { message: 'Password is required' }),
 });
 
+const strongPasswordSchema = z
+  .string()
+  .min(8, { message: 'Password must be at least 8 characters' })
+  .regex(/[A-Z]/, { message: 'Password must contain at least one uppercase letter' })
+  .regex(/[a-z]/, { message: 'Password must contain at least one lowercase letter' })
+  .regex(/\d/, { message: 'Password must contain at least one digit' })
+  .regex(/[!@#$%^&*()\-_=+[\]{};:'",.<>?/\\|`~]/, {
+    message: 'Password must contain at least one special character',
+  });
+
 export const signUpSchema = z.object({
   full_name: z
     .string()
@@ -22,9 +32,7 @@ export const signUpSchema = z.object({
     .string()
     .min(3, { message: 'Username must be at least 3 characters' })
     .regex(/^[a-zA-Z0-9_]+$/, { message: 'Username may only contain letters, numbers, and underscores' }),
-  password: z
-    .string()
-    .min(6, { message: 'Password must be at least 6 characters' }),
+  password: strongPasswordSchema,
   role: z.string().default('admin'),
 });
 
@@ -36,9 +44,7 @@ export const forgotPasswordSchema = z.object({
 });
 
 export const resetPasswordSchema = z.object({
-  password: z
-    .string()
-    .min(6, { message: 'Password must be at least 6 characters' }),
+  password: strongPasswordSchema,
   confirm_password: z
     .string()
     .min(1, { message: 'Please confirm your password' }),
@@ -51,5 +57,5 @@ export const organizationSettingsSchema = z.object({
   name: z.string().min(2, { message: 'Organization name is required' }),
   primary_counter_name: z.string().min(1, { message: 'Primary counter name is required' }),
   fefo_alerts_enabled: z.boolean().default(true),
-  plan_type: z.enum(['single_pharmacy', 'multi_branch']).default('single_pharmacy'),
+  plan_type: z.enum(['single_pharmacy', 'multi_pharmacy']).default('single_pharmacy'),
 });

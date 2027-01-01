@@ -22,6 +22,7 @@ export const authApi = {
     resetPassword: (data) => apiClient.post('/auth/reset-password', data),
     verifyEmail: (data) => apiClient.post('/auth/verify-email', data),
     googleAuth: (idToken) => apiClient.post('/auth/google-auth', { id_token: idToken }),
+    getPublicConfig: () => apiClient.get('/config/public'),
 };
 
 export default authApi;

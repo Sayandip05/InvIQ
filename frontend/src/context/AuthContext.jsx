@@ -35,6 +35,19 @@ function decodeJwt(token) {
     }
 }
 
+function normalizeUserData(apiUser, payload = null, fallbackEmail = '') {
+    return {
+        id: apiUser?.id ?? payload?.sub ?? null,
+        username: apiUser?.username || payload?.username || '',
+        role: apiUser?.role || payload?.role || '',
+        org_id: apiUser?.org_id ?? payload?.org_id ?? null,
+        organization_name: apiUser?.organization_name || '',
+        email: apiUser?.email || fallbackEmail || '',
+        full_name: apiUser?.full_name || '',
+        location_ids: apiUser?.location_ids || [],
+    };
+}
+
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -101,21 +114,33 @@ export function AuthProvider({ children }) {
 
         try {
             const response = await auth.refresh({});
-            const { access_token } = response.data.data;
+            const data = response?.data?.data || {};
+            const accessToken = data.access_token || null;
 
-            setAuthToken(access_token);
+            if (accessToken) {
+                setAuthToken(accessToken);
+                const payload = decodeJwt(accessToken);
+                if (payload) {
+                    setUser((prev) => ({
+                        ...prev,
+                        id: payload.sub ?? prev?.id,
+                        username: payload.username ?? prev?.username,
+                        role: payload.role ?? prev?.role,
+                        org_id: payload.org_id ?? prev?.org_id,
+                    }));
+                }
+                notifySubscribers(accessToken);
+                return accessToken;
+            }
 
-            const payload = decodeJwt(access_token);
-            setUser((prev) => ({
-                ...prev,
-                id: payload.sub,
-                username: payload.username,
-                role: payload.role,
-                org_id: payload.org_id,
-            }));
-
-            notifySubscribers(access_token);
-            return access_token;
+            // Cookie-based refresh: backend rotated HttpOnly cookies without returning token in JSON
+            const meRes = await auth.me();
+            const meUser = meRes?.data?.data;
+            if (meUser) {
+                setUser(normalizeUserData(meUser));
+            }
+            notifySubscribers('cookie');
+            return 'cookie';
         } catch {
             setAuthToken(null);
             setUser(null);
@@ -144,7 +169,9 @@ export function AuthProvider({ children }) {
 
                     const newToken = await refreshAccessToken();
                     if (newToken) {
-                        originalRequest.headers['Authorization'] = `Bearer ${newToken}`;
+                        if (newToken !== 'cookie') {
+                            originalRequest.headers['Authorization'] = `Bearer ${newToken}`;
+                        }
                         return api(originalRequest);
                     }
                 }
@@ -162,21 +189,15 @@ export function AuthProvider({ children }) {
     const login = useCallback(async (email, password) => {
         const cleanEmail = email?.trim()?.toLowerCase();
         const response = await api.post('/auth/login', { email: cleanEmail, password });
-        const { access_token, user: apiUser } = response.data.data;
+        const data = response?.data?.data || {};
+        const accessToken = data.access_token || null;
+        const apiUser = data.user || null;
 
-        setAuthToken(access_token);
-
-        const payload = decodeJwt(access_token);
-        const userData = {
-            id: payload.sub,
-            username: payload.username,
-            role: payload.role,
-            org_id: payload.org_id,
-            organization_name: apiUser?.organization_name,
-            email: apiUser?.email || cleanEmail,
-            full_name: apiUser?.full_name,
-            location_ids: apiUser?.location_ids || [],
-        };
+        if (accessToken) {
+            setAuthToken(accessToken);
+        }
+        const payload = accessToken ? decodeJwt(accessToken) : null;
+        const userData = normalizeUserData(apiUser, payload, cleanEmail);
         setUser(userData);
         return userData;
     }, []);

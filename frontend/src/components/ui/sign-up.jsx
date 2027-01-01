@@ -5,6 +5,8 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useAuth } from "../../context/AuthContext";
 import { authApi } from "@/features/auth/api";
 import { signUpSchema } from "@/features/auth/schemas";
+import { consumeGoogleOAuthHash, startGoogleOAuth } from "@/features/auth/googleOAuth";
+import { getRoleHome } from "@/shared/constants/roles";
 import { AlertCircle, Loader2, ArrowLeft } from "lucide-react";
 
 export const LightSignUp = () => {
@@ -32,34 +34,32 @@ export const LightSignUp = () => {
   const from = "/dashboard";
 
   useEffect(() => {
-    if (window.location.hash) {
-      const hashParams = new URLSearchParams(window.location.hash.substring(1));
-      const token = hashParams.get("access_token") || hashParams.get("id_token");
-      if (token) {
-        window.history.replaceState(null, "", window.location.pathname);
-        Promise.resolve().then(() => {
+    const callback = consumeGoogleOAuthHash();
+    if (!callback) return;
+
+    if (callback.error) {
+      Promise.resolve().then(() => setError(callback.error));
+      return;
+    }
+
+    if (callback.token) {
+      Promise.resolve()
+        .then(() => {
           setGoogleLoading(true);
-          return loginWithGoogle(token);
+          return loginWithGoogle(callback.token);
         })
-          .then((userData) => {
-            // Route based on role returned from backend
-            const role = userData?.role || "admin";
-            if (role === "staff" || role === "vendor") {
-              navigate("/staff", { replace: true });
-            } else {
-              navigate("/admin/dashboard", { replace: true });
-            }
-          })
-          .catch((err) => {
-            const msg =
-              err?.response?.data?.detail ||
-              err?.response?.data?.error?.message ||
-              err?.response?.data?.message ||
-              "Google sign-up failed. Please try again.";
-            setError(msg);
-            setGoogleLoading(false);
-          });
-      }
+        .then((userData) => {
+          navigate(getRoleHome(userData?.role || "admin"), { replace: true });
+        })
+        .catch((err) => {
+          const msg =
+            err?.response?.data?.detail ||
+            err?.response?.data?.error?.message ||
+            err?.response?.data?.message ||
+            "Google sign-up failed. Please try again.";
+          setError(msg);
+          setGoogleLoading(false);
+        });
     }
   }, [loginWithGoogle, navigate]);
 
@@ -101,11 +101,15 @@ export const LightSignUp = () => {
     }
   };
 
-  const handleGoogleLogin = () => {
-    const clientId = "232640553692-bk12l0dqojirdv31gsr8geag0aju75jf.apps.googleusercontent.com";
-    const redirectUri = window.location.origin + window.location.pathname;
-    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=openid%20email%20profile&prompt=select_account`;
-    window.location.href = authUrl;
+  const handleGoogleLogin = async () => {
+    setError("");
+    setGoogleLoading(true);
+    try {
+      await startGoogleOAuth();
+    } catch (err) {
+      setError(err?.message || "Google sign-up is unavailable.");
+      setGoogleLoading(false);
+    }
   };
 
   return (
